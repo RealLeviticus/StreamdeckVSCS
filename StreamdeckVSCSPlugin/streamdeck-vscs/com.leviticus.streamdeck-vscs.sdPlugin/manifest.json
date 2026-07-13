@@ -1,12 +1,12 @@
 {
 	"Name": "StreamdeckVSCS",
-	"Version": "0.1.0.0",
+	"Version": "1.1.0.0",
 	"Author": "Leviticus",
 	"Actions": [
 		{
 			"Name": "VSCS Line",
 			"UUID": "com.leviticus.streamdeck-vscs.line",
-			"Icon": "imgs/actions/counter/icon",
+			"Icon": "imgs/actions/vscs/icon",
 			"Tooltip": "Toggle a VSCS line (Hotline/Coldline/Monitor).",
 			"PropertyInspectorPath": "ui/vscs-line.html",
 			"Controllers": [
@@ -14,7 +14,7 @@
 			],
 			"States": [
 				{
-					"Image": "imgs/actions/counter/key",
+					"Image": "imgs/actions/vscs/key",
 					"TitleAlignment": "middle",
 					"TitleColor": "#000060"
 				}
@@ -23,14 +23,46 @@
 		{
 			"Name": "VSCS Mute",
 			"UUID": "com.leviticus.streamdeck-vscs.toggle",
-			"Icon": "imgs/actions/counter/icon",
+			"Icon": "imgs/actions/vscs/icon",
 			"Tooltip": "Toggle VSCS microphone mute.",
 			"Controllers": [
 				"Keypad"
 			],
 			"States": [
 				{
-					"Image": "imgs/actions/counter/key",
+					"Image": "imgs/actions/vscs/key",
+					"TitleAlignment": "middle",
+					"TitleColor": "#000060"
+				}
+			]
+		},
+		{
+			"Name": "VSCS Speaker All",
+			"UUID": "com.leviticus.streamdeck-vscs.speaker-all",
+			"Icon": "imgs/actions/vscs/icon",
+			"Tooltip": "Toggle VSCS All to Speaker.",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/vscs/key",
+					"TitleAlignment": "middle",
+					"TitleColor": "#000060"
+				}
+			]
+		},
+		{
+			"Name": "VSCS Devices",
+			"UUID": "com.leviticus.streamdeck-vscs.devices",
+			"Icon": "imgs/actions/vscs/icon",
+			"Tooltip": "Open the vatSys Audio Settings (Devices) window.",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/vscs/key",
 					"TitleAlignment": "middle",
 					"TitleColor": "#000060"
 				}
@@ -40,17 +72,13 @@
 	"Category": "StreamdeckVSCS",
 	"CategoryIcon": "imgs/plugin/category-icon",
 	"CodePath": "bin/plugin.js",
-	"Description": "Controls VSCS from Streamdeck",
+	"Description": "Control the vatSys VSCS panel (lines, mute) from a Stream Deck. Requires the VSCS Stream Deck Bridge vatSys plugin.",
 	"Icon": "imgs/plugin/marketplace",
 	"SDKVersion": 2,
 	"Software": {
 		"MinimumVersion": "6.5"
 	},
 	"OS": [
-		{
-			"Platform": "mac",
-			"MinimumVersion": "12"
-		},
 		{
 			"Platform": "windows",
 			"MinimumVersion": "10"

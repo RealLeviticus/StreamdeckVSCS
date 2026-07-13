@@ -28,9 +28,9 @@ namespace VscsStreamdeckBridge
             // Not used.
         }
 
-        public async void OnRadarTrackUpdate(RDP.RadarTrack updated)
+        public void OnRadarTrackUpdate(RDP.RadarTrack updated)
         {
-            await System.Threading.Tasks.Task.CompletedTask;
+            // Not used.
         }
     }
 }

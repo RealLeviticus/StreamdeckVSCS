@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Reflection;
+using System.Windows.Forms;
 using vatsys;
 
 namespace VscsStreamdeckBridge
@@ -14,7 +15,6 @@ namespace VscsStreamdeckBridge
     {
         private static HttpListener _listener;
         private static Thread _listenThread;
-        private static readonly JavaScriptSerializer Serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         private const string Prefix = "http://127.0.0.1:18084/";
         private static readonly Lazy<object> AudioInstance = new Lazy<object>(() =>
         {
@@ -24,9 +24,6 @@ namespace VscsStreamdeckBridge
             var prop = type.GetProperty("Instance", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
             return prop?.GetValue(null, null);
         });
-        private static readonly Lazy<Type> MumbleType = new Lazy<Type>(() => typeof(Network).Assembly.GetType("vatsys.Mumble"));
-        private static readonly Lazy<MethodInfo> MumbleIsConnectedGetter =
-            new Lazy<MethodInfo>(() => MumbleType.Value?.GetProperty("IsConnected", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetMethod);
 
         internal static void Start()
         {
@@ -101,6 +98,12 @@ namespace VscsStreamdeckBridge
                 if (path.StartsWith("/toggle/", StringComparison.OrdinalIgnoreCase))
                 {
                     HandleToggle(ctx, path.Substring("/toggle/".Length));
+                    return;
+                }
+
+                if (path.StartsWith("/open/", StringComparison.OrdinalIgnoreCase))
+                {
+                    HandleOpen(ctx, path.Substring("/open/".Length));
                     return;
                 }
 
@@ -196,8 +199,9 @@ namespace VscsStreamdeckBridge
 
             if (action == "mode")
             {
+                // Body arrives as a JSON string literal (e.g. "rx"), so strip the quotes.
                 var body = ReadBody(ctx);
-                var mode = body?.ToLowerInvariant();
+                var mode = body?.Trim().Trim('"').ToLowerInvariant();
                 if (string.IsNullOrWhiteSpace(mode))
                 {
                     ctx.Response.StatusCode = 400;
@@ -320,6 +324,58 @@ namespace VscsStreamdeckBridge
             WriteJson(ctx, new { ok = true });
         }
 
+        private static void HandleOpen(HttpListenerContext ctx, string tail)
+        {
+            var key = tail.ToLowerInvariant();
+            switch (key)
+            {
+                case "devices":
+                    OpenAudioSettingsWindow();
+                    break;
+                default:
+                    ctx.Response.StatusCode = 400;
+                    WriteJson(ctx, new { error = "Unknown window." });
+                    return;
+            }
+
+            WriteJson(ctx, new { ok = true });
+        }
+
+        // Mirrors the VSCS "DEVICES" button: show (or focus) MMI.AudioSettingsWindow.
+        // The window field and form type are internal, so this goes through reflection,
+        // and all form work is marshalled to the GUI thread via MMI.InvokeOnGUI.
+        private static void OpenAudioSettingsWindow()
+        {
+            MMI.InvokeOnGUI(() =>
+            {
+                try
+                {
+                    var mmi = typeof(MMI);
+                    var windowField = mmi.GetField("AudioSettingsWindow", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    var mainFormField = mmi.GetField("MainForm", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (windowField == null) return;
+
+                    var owner = mainFormField?.GetValue(null) as IWin32Window;
+                    var window = windowField.GetValue(null) as Form;
+                    if (window == null || window.IsDisposed)
+                    {
+                        window = (Form)Activator.CreateInstance(windowField.FieldType, true);
+                        windowField.SetValue(null, window);
+                        window.Show(owner);
+                        return;
+                    }
+
+                    if (window.Visible) window.BringToFront();
+                    else window.Show(owner);
+                    window.Focus();
+                }
+                catch (Exception ex)
+                {
+                    Errors.Add(ex, Plugin.DisplayName);
+                }
+            });
+        }
+
         private static VSCSFrequency FindFrequency(string id)
         {
             try
@@ -372,20 +428,6 @@ namespace VscsStreamdeckBridge
             }
         }
 
-        private static bool IsMumbleConnected()
-        {
-            try
-            {
-                var getter = MumbleIsConnectedGetter.Value;
-                if (getter == null) return true; // do not block if reflection fails
-                return (bool)getter.Invoke(null, null);
-            }
-            catch
-            {
-                return true;
-            }
-        }
-
         private static string GetLineColor(VSCSLine line)
         {
             // Simple mapping to give the Stream Deck a hint for UI coloring.
@@ -420,7 +462,8 @@ namespace VscsStreamdeckBridge
 
         private static void WriteJson(HttpListenerContext ctx, object payload)
         {
-            var json = Serializer.Serialize(payload);
+            // JavaScriptSerializer instance members are not thread-safe; requests are handled concurrently.
+            var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(payload);
             var bytes = Encoding.UTF8.GetBytes(json);
             ctx.Response.ContentType = "application/json";
             ctx.Response.ContentEncoding = Encoding.UTF8;

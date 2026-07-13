@@ -1,14 +1,17 @@
 import streamDeck, { LogLevel } from "@elgato/streamdeck";
 
+import { VscsDevicesAction } from "./actions/devices";
 import { VscsLineAction } from "./actions/line";
+import { VscsSpeakerAllAction } from "./actions/speaker-all";
 import { VscsToggleAction } from "./actions/toggle";
 
-// We can enable "trace" logging so that all messages between the Stream Deck, and the plugin are recorded. When storing sensitive information
-streamDeck.logger.setLevel(LogLevel.TRACE);
+streamDeck.logger.setLevel(LogLevel.INFO);
 
 // Register VSCS actions.
 streamDeck.actions.registerAction(new VscsLineAction());
 streamDeck.actions.registerAction(new VscsToggleAction());
+streamDeck.actions.registerAction(new VscsSpeakerAllAction());
+streamDeck.actions.registerAction(new VscsDevicesAction());
 
 // Finally, connect to the Stream Deck.
 streamDeck.connect();

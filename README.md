@@ -1,51 +1,56 @@
 # StreamdeckVSCS
 
-## How to use
-- Install with the bundled `StreamdeckVSCSInstaller.exe` (copies the vatSys plugin and triggers the Stream Deck install prompt).
-- In Stream Deck, add the “VSCS Line” action to a key.
+Control the vatSys VSCS panel from an Elgato Stream Deck.
+
+Two parts work together:
+
+- **vatSys plugin** (`VscsStreamdeckBridge.dll`) — runs inside vatSys and exposes VSCS state/actions over a local HTTP bridge (`127.0.0.1:18084`).
+- **Stream Deck plugin** (`com.leviticus.streamdeck-vscs`) — polls the bridge and renders/controls VSCS lines on your Stream Deck keys.
+
+## Installing
+
+1. Copy the `StreamdeckVSCS` folder (from the release zip) into your vatSys plugins folder:
+   `C:\Program Files (x86)\vatSys\bin\Plugins`
+2. Double-click `com.leviticus.streamdeck-vscs.streamDeckPlugin` inside that folder — Stream Deck will prompt to install it. Accept, and you're done.
+
+## Using
+
+- In Stream Deck, add the **VSCS Line** action to a key.
 - Each line button can be set to **Auto-detect** or **Manual pick**:
-  - **Auto-detect + ID**: Assign a unique numeric ID (1–20) to each button. As VSCS lines appear, the plugin maps one line per ID (hotlines first, then coldlines). Each ID is only used once, so you won’t get duplicate lines on different buttons, and the mapping stays stable even if VSCS reorders or reconnects lines.
+  - **Auto-detect + ID**: Assign a unique numeric ID (1–60) to each button. As VSCS lines appear, the plugin maps one line per ID (hotlines first, then coldlines). Each ID is only used once, so you won't get duplicate lines on different buttons, and the mapping stays stable even if VSCS reorders or reconnects lines.
   - **Manual**: Pick a specific line from the detected list. The button is locked to that line only.
 - Buttons reflect VSCS status without opening the VSCS window:
   - Hotlines: idle yellow; active green.
   - Coldlines: idle blue; pending flashes purple/blue; active solid purple.
+- The **VSCS Mute** action toggles your mic mute and shows COORD LIVE/MUTE status.
+- The **VSCS Speaker All** action toggles "All to Speaker" (lights up yellow when engaged), same as the SPKR ALL button on the VSCS setup page.
+- The **VSCS Devices** action opens (or focuses) the vatSys Audio Settings window, same as the DEVICES button in VSCS.
 
-## How to build
+## Building a release
 
-The repo contains the bridge plugin that needs to be built and added to vatSys, as well as the Streamdeck Plugin which needs to be packaged for updates or initial deployment.
+Run from the repo root (PowerShell):
 
-## Building the vatSys Plugin
-To build the vatSys plugin, follow these steps:
+```powershell
+.\build-release.ps1
+```
 
-1. Open the solution file (`.sln`) for the vatSys plugin in Visual Studio.
-2. Ensure you have the required .NET development tools, including the proper SDKs, installed.
-3. Restore any NuGet packages by navigating to **Tools > NuGet Package Manager > Manage NuGet Packages for Solution...** and restoring missing packages if necessary.
-4. Use the **Build** option in the **Build** menu or press `Ctrl + Shift + B` to compile the project.
-5. Once built successfully, locate the output `.dll` file in the `bin/Release` (or `bin/Debug` depending on your build settings) directory.
-6. Copy the `.dll` file to the appropriate vatSys plugins folder as required.
+This builds the vatSys bridge (Release), builds and packages the Stream Deck plugin, and assembles `dist\StreamdeckVSCS\` (plus `dist\StreamdeckVSCS.zip`) containing the DLL, the `.streamDeckPlugin` file, and install instructions — ready to distribute.
 
-## Building the Streamdeck Plugin
-To build the Streamdeck plugin, follow these steps:
+Requirements:
 
-1. Open Visual Studio Code and load the folder containing the Streamdeck plugin.
-2. Ensure Node.js is installed on your system. If it isn't, download and install the latest version from [Node.js official website](https://nodejs.org/).
-3. Run the following command to install the required dependencies:
+- Visual Studio (MSBuild + .NET Framework 4.7.2 targeting pack)
+- Node.js 20+
+- vatSys installed (or pass `-VatSysDir <path>` if it's somewhere non-standard)
 
-   ```bash
-   npm install
-   ```
+## Development
 
-4. Build the plugin with:
+**vatSys bridge** (`StreamdeckVSCSvatSysPlugin/VscsStreamdeckBridge`): open `VscsStreamdeckBridge.sln` in Visual Studio and build. The project references `vatSys.exe` from the vatSys install directory (override with the `VatSysDir` MSBuild property).
 
-   ```bash
-   npm run build
-   ```
+**Stream Deck plugin** (`StreamdeckVSCSPlugin/streamdeck-vscs`):
 
-5. Package the plugin by running:
-
-   ```bash
-   npm run package
-   ```
-
-6. Locate the packaged Streamdeck plugin file. The terminal will provide the file's location upon a successful packaging process.
-7. Double-click the packaged file to install the plugin in your Streamdeck setup.
+```bash
+npm install
+npm run build     # compile to the .sdPlugin/bin folder
+npm run watch     # rebuild on change and restart the plugin in Stream Deck
+npm run package   # produce the .streamDeckPlugin installer file
+```

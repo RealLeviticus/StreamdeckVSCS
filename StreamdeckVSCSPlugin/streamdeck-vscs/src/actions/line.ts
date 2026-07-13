@@ -279,11 +279,6 @@ function escapeXml(s: string): string {
 	});
 }
 
-function lighten(color: string, amount: number): string {
-	const { r, g, b } = parseColor(color);
-	return toColor({ r: clamp(r + 255 * amount), g: clamp(g + 255 * amount), b: clamp(b + 255 * amount) });
-}
-
 function darken(color: string, amount: number): string {
 	const { r, g, b } = parseColor(color);
 	return toColor({ r: clamp(r - 255 * amount), g: clamp(g - 255 * amount), b: clamp(b - 255 * amount) });
