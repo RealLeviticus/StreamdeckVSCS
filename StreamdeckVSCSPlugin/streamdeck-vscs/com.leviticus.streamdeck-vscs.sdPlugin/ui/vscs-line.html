@@ -1,366 +1,162 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 	<meta charset="utf-8">
 	<title>VSCS Line</title>
 	<style>
 		body {
-			font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			font-family: "Segoe UI", system-ui, sans-serif;
+			font-size: 12px;
+			line-height: 1.4;
+			color: #d8d8d8;
 			margin: 12px;
 		}
-		.subtle {
-			color: #888;
-			font-size: 12px;
-			margin-top: 4px;
+		.row {
+			display: grid;
+			grid-template-columns: 90px minmax(0, 1fr);
+			align-items: center;
+			gap: 8px;
+			margin-bottom: 8px;
 		}
-		#status {
-			color: #888;
-			font-size: 12px;
-			margin-top: 6px;
+		.row label { text-align: right; }
+		select, button {
+			font: inherit;
+			color: #d8d8d8;
+			background: #3d3d3d;
+			border: 1px solid #5a5a5a;
+			border-radius: 3px;
+			padding: 4px 6px;
 		}
-		#hint {
-			color: #bbb;
-			font-size: 12px;
-			margin-top: 6px;
-			line-height: 1.4;
-		}
-		.hidden { display: none; }
+		select { width: 100%; }
+		select:focus-visible, button:focus-visible { outline: 2px solid #4a9eff; }
+		p { margin: 0 0 8px 98px; color: #b4b4b4; }
+		#problem { color: #ffb454; }
+		[hidden] { display: none !important; }
 	</style>
 </head>
 <body>
-	<sdpi-item label="Mode">
-		<select id="modeSelect" class="sdpi-item-value">
-			<option value="auto">Auto-detect (stable ID)</option>
-			<option value="manual">Manual pick</option>
+	<div class="row">
+		<label for="mode">Show</label>
+		<select id="mode">
+			<option value="auto">Next line in VSCS order</option>
+			<option value="manual">Always the same line</option>
 		</select>
-	</sdpi-item>
-	<sdpi-item label="Auto ID" id="autoRow">
-		<select id="slotSelect" class="sdpi-item-value">
-			<option value="">Select ID...</option>
-		</select>
-	</sdpi-item>
-	<sdpi-item label="Manual Line" id="manualRow">
-		<select id="lineSelect" class="sdpi-item-value">
-			<option value="">Select line...</option>
-		</select>
-	</sdpi-item>
-	<div id="hint">Auto-detect uses an ID so the same button keeps its place as VSCS lines appear/disappear. Give each auto line button a unique ID. Switch to Manual to lock this button to a specific detected line.</div>
-	<div id="status"></div>
+	</div>
+
+	<div id="auto">
+		<p>Just place line keys. They fill down each column, then across, in the same order as the VSCS: hotlines first, then coldlines.</p>
+		<p id="pageInfo" hidden></p>
+		<p id="startHereRow" hidden><button id="startHere" type="button">Start from the first line here</button></p>
+	</div>
+
+	<div class="row" id="manual" hidden>
+		<label for="line">Line</label>
+		<select id="line"></select>
+	</div>
+
+	<p id="problem" role="status" hidden></p>
 
 	<script>
-	(() => {
-		const AUTO_IDS = Array.from({ length: 60 }, (_, i) => (i + 1).toString());
-		const ROLE_TOKENS = new Set(["CTR", "CENTER", "CENTRE", "APP", "APCH", "APPROACH", "DEP", "DEPARTURE", "TWR", "TOWER", "ACC", "AREA"]);
-		const GROUND_TOKENS = new Set(["GND", "GROUND", "GRND"]);
-		const LOCATION_ALIASES = {
-			MUN: { code: "MUN", label: "Mungo" },
-			SY: { label: "Sydney" }
-		};
+		const $ = (id) => document.getElementById(id);
+		let socket;
 		let uuid;
-		let websocket;
-		let actionInfo;
-		let currentSettings = {};
-		let options = [];
-		let fallbackTimer;
-		let lineSelect;
-		let slotSelect;
-		let modeSelect;
-		let statusEl;
+		let actionUuid;
+		let settings = {};
+		let lines = [];
 
-		function ensureElements() {
-			lineSelect = lineSelect || document.getElementById("lineSelect");
-			slotSelect = slotSelect || document.getElementById("slotSelect");
-			modeSelect = modeSelect || document.getElementById("modeSelect");
-			statusEl = statusEl || document.getElementById("status");
-		}
-
-		function init() {
-			ensureElements();
-			renderSlotOptions();
-			lineSelect.addEventListener("change", handleLineChange);
-			slotSelect.addEventListener("change", handleSlotChange);
-			modeSelect.addEventListener("change", handleModeChange);
-			setStatus("Waiting for Stream Deck...");
-		}
-
-		window.connectElgatoStreamDeckSocket = function(port, inUuid, registerEvent, info, inActionInfo) {
-			ensureElements();
+		// Called by Stream Deck once the panel has loaded.
+		window.connectElgatoStreamDeckSocket = (port, inUuid, registerEvent, _info, actionInfo) => {
+			const info = JSON.parse(actionInfo);
 			uuid = inUuid;
-			actionInfo = JSON.parse(inActionInfo || "{}");
-			currentSettings = actionInfo?.payload?.settings || {};
-			websocket = new WebSocket(`ws://127.0.0.1:${port}`);
+			actionUuid = info.action;
+			settings = info.payload.settings ?? {};
+			render();
 
-			websocket.onopen = () => {
-				websocket.send(JSON.stringify({ event: registerEvent, uuid }));
-				websocket.send(JSON.stringify({ event: "getSettings", context: uuid }));
-				requestOptions();
+			socket = new WebSocket(`ws://127.0.0.1:${port}`);
+			socket.onopen = () => {
+				send({ event: registerEvent, uuid });
+				askPlugin("getInfo");
+				setInterval(() => askPlugin("getInfo"), 2000);
 			};
-
-			websocket.onmessage = handleMessage;
-			websocket.onerror = () => setStatus("Connection error. Check Stream Deck.");
-
-			renderSlotOptions();
-			applySettings(currentSettings);
+			socket.onmessage = ({ data }) => {
+				const { event, payload } = JSON.parse(data);
+				if (event === "didReceiveSettings") {
+					settings = payload.settings ?? {};
+					render();
+				} else if (event === "sendToPropertyInspector" && payload?.type === "info") {
+					showInfo(payload);
+				}
+			};
 		};
 
-		document.addEventListener("DOMContentLoaded", init);
+		$("mode").addEventListener("change", (ev) => {
+			save({ mode: ev.target.value });
+			askPlugin("getInfo");
+		});
+		$("line").addEventListener("change", (ev) => save({ targetId: ev.target.value || null }));
+		$("startHere").addEventListener("click", () => askPlugin("startHere"));
 
-		function handleMessage(ev) {
-			let msg;
-			try {
-				msg = JSON.parse(ev.data);
-			} catch {
-				return;
+		function send(message) {
+			if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+		}
+
+		function askPlugin(type) {
+			send({ event: "sendToPlugin", action: actionUuid, context: uuid, payload: { type } });
+		}
+
+		function save(change) {
+			settings = { ...settings, ...change };
+			send({ event: "setSettings", context: uuid, payload: settings });
+			render();
+		}
+
+		function render() {
+			const manual = settings.mode === "manual";
+			$("mode").value = manual ? "manual" : "auto";
+			$("auto").hidden = manual;
+			$("manual").hidden = !manual;
+			renderLines();
+		}
+
+		function renderLines() {
+			const options = [{ id: "", text: "Select a line..." }, ...lines];
+			const saved = settings.targetId ?? "";
+			// Keep showing the saved choice while that controller is offline.
+			if (saved && !lines.some((l) => l.id === saved)) options.push({ id: saved, text: `${saved.replace(/_([^_]*)$/, " ($1)")} - offline` });
+
+			// Rebuilding the list would close it if it's open, so only do that when something changed.
+			const select = $("line");
+			const key = JSON.stringify(options);
+			if (select.dataset.key !== key) {
+				select.dataset.key = key;
+				select.replaceChildren(...options.map((o) => new Option(o.text, o.id)));
+			}
+			select.value = saved;
+		}
+
+		function showInfo(info) {
+			lines = info.lines;
+			renderLines();
+
+			const { page } = info;
+			$("pageInfo").hidden = !page || page.count < 2;
+			$("startHereRow").hidden = !page || page.number < 2;
+			if (page) {
+				$("pageInfo").textContent =
+					page.number === 1
+						? `Page 1 of ${page.count}. The next page carries on where this one stops.`
+						: `Page ${page.number} of ${page.count}. Carries on from the page before, starting at line ${page.firstLine}.`;
 			}
 
-			if (msg.event === "sendToPropertyInspector" && msg.payload?.type === "options") {
-				useOptions(msg.payload.options || []);
-			}
-
-			if (msg.event === "didReceiveSettings") {
-				applySettings(msg.payload?.settings);
-			}
+			const problem =
+				info.status === "outdated"
+					? "The vatSys plugin is a different version. Install the one that came with this Stream Deck plugin."
+					: info.status === "offline"
+						? "Can't reach vatSys. Start vatSys with the VSCS Stream Deck Bridge plugin installed."
+						: "";
+			$("problem").textContent = problem;
+			$("problem").hidden = !problem;
 		}
-
-		function handleLineChange(ev) {
-			if (resolveMode(currentSettings) !== "manual") return;
-			const targetId = ev.target.value || null;
-			mergeAndSaveSettings({ targetId });
-			sendToPlugin({ type: "setTarget", targetId });
-		}
-
-		function handleSlotChange(ev) {
-			if (resolveMode(currentSettings) !== "auto") return;
-			const autoAssignId = ev.target.value || null;
-			const patch = autoAssignId ? { autoAssignId, targetId: null } : { autoAssignId };
-			if (autoAssignId && lineSelect) {
-				lineSelect.value = "";
-			}
-			mergeAndSaveSettings(patch);
-			sendToPlugin({ type: "setAutoAssign", autoAssignId });
-			setStatus(autoAssignId ? `Auto-detect armed on ID ${autoAssignId}.` : "");
-		}
-
-		function handleModeChange(ev) {
-			const mode = ev.target.value === "manual" ? "manual" : "auto";
-			const patch =
-				mode === "auto"
-					? { mode, targetId: null }
-					: { mode, autoAssignId: null };
-			mergeAndSaveSettings(patch);
-			if (mode === "auto" && slotSelect && !slotSelect.value) {
-				slotSelect.value = AUTO_IDS[0];
-				patch.autoAssignId = AUTO_IDS[0];
-				mergeAndSaveSettings(patch);
-			}
-			sendToPlugin({ type: "setMode", mode });
-			updateVisibility();
-		}
-
-		function requestOptions() {
-			setStatus("Loading VSCS lines...");
-			sendToPlugin({ type: "requestOptions" });
-			if (fallbackTimer) clearTimeout(fallbackTimer);
-			fallbackTimer = setTimeout(loadFallbackOptions, 750);
-		}
-
-		async function loadFallbackOptions() {
-			try {
-				const res = await fetch("http://127.0.0.1:18084/state");
-				const state = await res.json();
-				useOptions(buildOptions(state?.lines || []));
-			} catch (err) {
-				setStatus("Unable to load VSCS state.");
-				console.error(err);
-			}
-		}
-
-		function useOptions(next) {
-			options = next || [];
-			renderOptions();
-			setStatus(options.length ? "" : "No lines reported by VSCS.");
-		}
-
-		function renderOptions() {
-			const current = lineSelect.value || "";
-			lineSelect.innerHTML = "";
-
-			const placeholder = document.createElement("option");
-			placeholder.value = "";
-			placeholder.textContent = "Select line...";
-			lineSelect.appendChild(placeholder);
-
-			const seen = new Set();
-			options.forEach((opt) => {
-				if (!opt || seen.has(opt.id)) return;
-				seen.add(opt.id);
-				const el = document.createElement("option");
-				el.value = opt.id;
-				el.textContent = opt.detail ? `${opt.label} - ${opt.detail}` : opt.label;
-				lineSelect.appendChild(el);
-			});
-
-			const desired = (currentSettings?.targetId ?? current ?? "") || "";
-			lineSelect.value = desired;
-		}
-
-		function applySettings(settings) {
-			currentSettings = settings || {};
-			const targetId = settings?.targetId ?? "";
-			const autoAssignId = settings?.autoAssignId ?? "";
-			const mode = resolveMode(settings);
-			if (modeSelect) {
-				modeSelect.value = mode;
-			}
-			if (lineSelect) {
-				lineSelect.value = targetId;
-			}
-			if (slotSelect) {
-				slotSelect.value = autoAssignId;
-			}
-			renderSlotOptions();
-			updateVisibility();
-		}
-
-		function mergeAndSaveSettings(patch) {
-			currentSettings = { ...(currentSettings || {}), ...patch };
-			if (websocket && websocket.readyState === WebSocket.OPEN) {
-				websocket.send(JSON.stringify({ event: "setSettings", context: uuid, payload: currentSettings }));
-			}
-		}
-
-		function sendToPlugin(payload) {
-			if (websocket && websocket.readyState === WebSocket.OPEN) {
-				websocket.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload }));
-			}
-		}
-
-		function setStatus(text) {
-			if (!statusEl) return;
-			statusEl.textContent = text || "";
-		}
-
-		function renderSlotOptions() {
-			if (!slotSelect) return;
-			const current = slotSelect.value || "";
-			slotSelect.innerHTML = "";
-
-			const prompt = document.createElement("option");
-			prompt.value = "";
-			prompt.textContent = "Select ID...";
-			slotSelect.appendChild(prompt);
-
-			AUTO_IDS.forEach((id) => {
-				const el = document.createElement("option");
-				el.value = id;
-				el.textContent = `ID ${id}`;
-				slotSelect.appendChild(el);
-			});
-
-			const desired = (currentSettings?.autoAssignId ?? current ?? "") || "";
-			slotSelect.value = desired;
-		}
-
-		function updateVisibility() {
-			const mode = resolveMode(currentSettings);
-			const autoRow = document.getElementById("autoRow");
-			const manualRow = document.getElementById("manualRow");
-			if (autoRow) autoRow.classList.toggle("hidden", mode !== "auto");
-			if (manualRow) manualRow.classList.toggle("hidden", mode !== "manual");
-		}
-
-		function buildOptions(lines) {
-			return [...lines]
-				.sort(lineSorter)
-				.map((line) => {
-					const station = stationCode(line.name);
-					return {
-						id: line.id,
-						label: `${station} - ${friendlyName(line.name)}`,
-						detail: [line.type || "Line"].filter(Boolean).join(" / "),
-						station,
-						type: line.type || "Line"
-					};
-				});
-		}
-
-		function lineSorter(a, b) {
-			const priority = (line) => {
-				const type = (line.type || "").toLowerCase();
-				if (type.includes("hot")) return 0;
-				if (type.includes("cold")) return 1;
-				return 2;
-			};
-			const diff = priority(a) - priority(b);
-			if (diff !== 0) return diff;
-			return friendlyName(a.name).localeCompare(friendlyName(b.name));
-		}
-
-		function stationCode(name) {
-			const tokens = wordsFromName(name).map((w) => w.toUpperCase());
-			if (!tokens.length) return "";
-			if (tokens.length >= 3 && ROLE_TOKENS.has(tokens[tokens.length - 1])) {
-				const location = pickLocation(tokens);
-				const alias = LOCATION_ALIASES[location];
-				if (alias && alias.code) return alias.code;
-				return location.slice(0, 3);
-			}
-			if (tokens.length === 2 && GROUND_TOKENS.has(tokens[1])) {
-				return `${tokens[0]} SMC`;
-			}
-			if (tokens.length >= 3) return tokens.slice(0, 3).map((w) => (w[0] || "")).join("");
-			if (tokens.length === 2) return `${tokens[0]} ${tokens[1]}`;
-			return (tokens[0] || "").slice(0, 3);
-		}
-
-		function friendlyName(name) {
-			const tokens = wordsFromName(name).map((w) => w.toUpperCase());
-			if (!tokens.length) return "";
-			if (tokens.length >= 2 && ROLE_TOKENS.has(tokens[tokens.length - 1])) {
-				const location = pickLocation(tokens);
-				return prettifyLocation(location, tokens[tokens.length - 1]);
-			}
-			if (tokens.length === 2 && GROUND_TOKENS.has(tokens[1])) {
-				return `${prettifyLocation(tokens[0])} Gr`;
-			}
-			return tokens.map((w) => toTitle(w)).join(" ").trim();
-		}
-
-		function wordsFromName(name) {
-			return (name || "")
-				.replace(/[_-]+/g, " ")
-				.split(/\s+/)
-				.filter(Boolean);
-		}
-
-		function resolveMode(settings) {
-			if (settings?.mode === "auto" || settings?.mode === "manual") return settings.mode;
-			if (settings?.autoAssignId) return "auto";
-			return "auto";
-		}
-
-		function pickLocation(tokens) {
-			if (!tokens.length) return "";
-			if (tokens.length >= 2 && ROLE_TOKENS.has(tokens[tokens.length - 1])) {
-				const candidate = tokens[tokens.length - 2];
-				if (candidate) return candidate;
-			}
-			return tokens[0] || "";
-		}
-
-		function prettifyLocation(location, role) {
-			if (!location) return "";
-			const alias = LOCATION_ALIASES[location];
-			if (alias && alias.label) return alias.label;
-			if (role && GROUND_TOKENS.has(role)) return `${toTitle(location)} Gr`;
-			return toTitle(location);
-		}
-
-		function toTitle(value) {
-			if (!value) return "";
-			return value[0].toUpperCase() + value.slice(1).toLowerCase();
-		}
-	})();
 	</script>
 </body>
 </html>

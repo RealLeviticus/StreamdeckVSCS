@@ -28,6 +28,8 @@ const config = {
 			},
 		},
 		typescript({
+			include: ["src/**/*.ts"],
+			noEmitOnError: true,
 			mapRoot: isWatching ? "./" : undefined
 		}),
 		nodeResolve({

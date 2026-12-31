@@ -1,17 +1,15 @@
-import streamDeck, { LogLevel } from "@elgato/streamdeck";
+import streamDeck from "@elgato/streamdeck";
 
 import { VscsDevicesAction } from "./actions/devices";
 import { VscsLineAction } from "./actions/line";
+import { VscsMuteAction } from "./actions/mute";
 import { VscsSpeakerAllAction } from "./actions/speaker-all";
-import { VscsToggleAction } from "./actions/toggle";
 
-streamDeck.logger.setLevel(LogLevel.INFO);
+streamDeck.logger.setLevel("info");
 
-// Register VSCS actions.
 streamDeck.actions.registerAction(new VscsLineAction());
-streamDeck.actions.registerAction(new VscsToggleAction());
+streamDeck.actions.registerAction(new VscsMuteAction());
 streamDeck.actions.registerAction(new VscsSpeakerAllAction());
 streamDeck.actions.registerAction(new VscsDevicesAction());
 
-// Finally, connect to the Stream Deck.
-streamDeck.connect();
+await streamDeck.connect();

@@ -1,5 +1,7 @@
+/** What the vatSys plugin reports. Mirrors Models.cs in VscsStreamdeckBridge. */
 export type VscsState = {
-	frequencies: VscsFrequency[];
+	apiVersion: number;
+	/** In the order the VSCS shows them: hotlines, then coldlines, each sorted by button text. */
 	lines: VscsLine[];
 	toggles: {
 		group: boolean;
@@ -8,17 +10,6 @@ export type VscsState = {
 		mute: boolean;
 		atisReceive: boolean;
 	};
-	networkValid: boolean;
-	error?: string;
-};
-
-export type VscsFrequency = {
-	id: string;
-	name: string;
-	frequency: number;
-	receive: boolean;
-	transmit: boolean;
-	friendlyName?: string;
 };
 
 export type VscsLine = {
@@ -26,78 +17,48 @@ export type VscsLine = {
 	name: string;
 	type: string;
 	state: string;
-	external: boolean;
-	color?: string;
+	label: string;
+	sublabel: string;
+	/** False when a call couldn't connect, e.g. the controller isn't using vatSys voice. */
+	callable: boolean;
 };
 
+/** The vatSys plugin is running, but it's a version this plugin can't work with. */
+export class BridgeOutdatedError extends Error {}
+
 const BASE = "http://127.0.0.1:18084";
+const API_VERSION = 2;
 
-async function http<T>(path: string, options: RequestInit = {}): Promise<T> {
+// Without a limit, one reply that never comes would stop every key from updating.
+const TIMEOUT_MS = 2000;
+
+async function request<T>(method: "GET" | "POST", path: string): Promise<T> {
 	const res = await fetch(`${BASE}${path}`, {
-		...options,
-		headers: {
-			"Content-Type": "application/json",
-			...(options.headers ?? {})
-		}
+		method,
+		// The bridge refuses requests without this header, which keeps websites from using it.
+		headers: { "X-VSCS-Bridge": String(API_VERSION) },
+		signal: AbortSignal.timeout(TIMEOUT_MS)
 	});
-
-	if (!res.ok) {
-		const msg = await res.text();
-		throw new Error(`Bridge error ${res.status}: ${msg}`);
-	}
-
-	if (res.status === 204) return undefined as unknown as T;
+	if (!res.ok) throw new Error(`Bridge error ${res.status}: ${await res.text()}`);
 	return (await res.json()) as T;
 }
 
-// Many buttons poll the bridge at once; share one in-flight request and a
-// short-lived cache so the bridge only sees a couple of requests per second
-// regardless of how many keys are on the deck.
-const STATE_CACHE_MS = 250;
-let cachedState: VscsState | undefined;
-let cachedAt = 0;
-let inflight: Promise<VscsState> | undefined;
-
 export async function fetchState(): Promise<VscsState> {
-	if (cachedState && Date.now() - cachedAt < STATE_CACHE_MS) return cachedState;
-	if (inflight) return inflight;
-	inflight = http<VscsState>("/state")
-		.then((state) => {
-			cachedState = state;
-			cachedAt = Date.now();
-			return state;
-		})
-		.finally(() => {
-			inflight = undefined;
-		});
-	return inflight;
+	const state = await request<VscsState>("GET", "/state");
+	if (state.apiVersion !== API_VERSION) {
+		throw new BridgeOutdatedError(`vatSys plugin uses API ${state.apiVersion ?? 1}, expected ${API_VERSION}`);
+	}
+	return state;
 }
 
-function invalidateState(): void {
-	cachedState = undefined;
-	cachedAt = 0;
+export async function pressLine(id: string): Promise<void> {
+	await request("POST", `/line/${encodeURIComponent(id)}/toggle`);
 }
 
-export async function setFrequencyMode(id: string, mode: "off" | "rx" | "tx"): Promise<void> {
-	await http(`/freq/${encodeURIComponent(id)}/mode`, { method: "POST", body: JSON.stringify(mode) });
-	invalidateState();
-}
-
-export async function removeFrequency(id: string): Promise<void> {
-	await http(`/freq/${encodeURIComponent(id)}/remove`, { method: "POST" });
-	invalidateState();
-}
-
-export async function toggleLine(id: string): Promise<void> {
-	await http(`/line/${encodeURIComponent(id)}/toggle`, { method: "POST" });
-	invalidateState();
-}
-
-export async function toggleSwitch(target: "group" | "allspeaker" | "tonesspeaker" | "mute" | "atis"): Promise<void> {
-	await http(`/toggle/${target}`, { method: "POST" });
-	invalidateState();
+export async function toggleSwitch(target: "allspeaker" | "mute"): Promise<void> {
+	await request("POST", `/toggle/${target}`);
 }
 
 export async function openDevices(): Promise<void> {
-	await http("/open/devices", { method: "POST" });
+	await request("POST", "/open/devices");
 }

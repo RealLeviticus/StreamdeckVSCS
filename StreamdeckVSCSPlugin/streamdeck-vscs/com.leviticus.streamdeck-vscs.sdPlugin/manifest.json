@@ -1,13 +1,13 @@
 {
 	"Name": "StreamdeckVSCS",
-	"Version": "1.1.0.0",
+	"Version": "1.2.0.0",
 	"Author": "Leviticus",
 	"Actions": [
 		{
 			"Name": "VSCS Line",
 			"UUID": "com.leviticus.streamdeck-vscs.line",
 			"Icon": "imgs/actions/vscs/icon",
-			"Tooltip": "Toggle a VSCS line (Hotline/Coldline/Monitor).",
+			"Tooltip": "Call, answer or hang up a VSCS line. Keys fill in the same order as the VSCS.",
 			"PropertyInspectorPath": "ui/vscs-line.html",
 			"Controllers": [
 				"Keypad"
@@ -76,7 +76,7 @@
 	"Icon": "imgs/plugin/marketplace",
 	"SDKVersion": 2,
 	"Software": {
-		"MinimumVersion": "6.5"
+		"MinimumVersion": "7.1"
 	},
 	"OS": [
 		{
@@ -85,7 +85,7 @@
 		}
 	],
 	"Nodejs": {
-		"Version": "20",
+		"Version": "24",
 		"Debug": "enabled"
 	},
 	"UUID": "com.leviticus.streamdeck-vscs"

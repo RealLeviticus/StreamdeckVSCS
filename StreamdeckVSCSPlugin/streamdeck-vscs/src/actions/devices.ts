@@ -1,21 +1,23 @@
-import { action, KeyDownEvent, SingletonAction, WillAppearEvent } from "@elgato/streamdeck";
+import { action, type KeyDownEvent, SingletonAction, type WillAppearEvent, type WillDisappearEvent } from "@elgato/streamdeck";
 import { openDevices } from "../bridge";
-import { panelImage } from "../panel";
+import { panelFace } from "../faces";
+import { forgetFace, runPress, setFace } from "../keys";
+
+type NoSettings = Record<string, never>;
 
 @action({ UUID: "com.leviticus.streamdeck-vscs.devices" })
-export class VscsDevicesAction extends SingletonAction<Record<string, never>> {
-	override async onWillAppear(ev: WillAppearEvent<Record<string, never>>): Promise<void> {
-		await ev.action.setTitle("");
-		await ev.action.setImage(panelImage("DEVICES", "", false));
+export class VscsDevicesAction extends SingletonAction<NoSettings> {
+	override onWillAppear(ev: WillAppearEvent<NoSettings>): void {
+		if (!ev.action.isKey()) return;
+		void ev.action.setTitle("");
+		setFace(ev.action, panelFace("DEVICES", "", false));
 	}
 
-	override async onKeyDown(ev: KeyDownEvent<Record<string, never>>): Promise<void> {
-		try {
-			await openDevices();
-			await ev.action.showOk();
-		} catch (err) {
-			await ev.action.showAlert();
-			console.error(err);
-		}
+	override onWillDisappear(ev: WillDisappearEvent<NoSettings>): void {
+		forgetFace(ev.action.id);
+	}
+
+	override async onKeyDown(ev: KeyDownEvent<NoSettings>): Promise<void> {
+		if ((await runPress(ev.action, openDevices)) && ev.action.isKey()) await ev.action.showOk();
 	}
 }

@@ -1,17 +1,11 @@
 {
-	"extends": "@tsconfig/node20/tsconfig.json",
+	"extends": "@tsconfig/node24/tsconfig.json",
 	"compilerOptions": {
-		"customConditions": [
-			"node"
-		],
 		"module": "ES2022",
 		"moduleResolution": "Bundler",
-		"noImplicitOverride": true
+		"noImplicitOverride": true,
+		// Tests are run by Node directly, which needs .ts in their imports.
+		"rewriteRelativeImportExtensions": true
 	},
-	"include": [
-		"src/**/*.ts"
-	],
-	"exclude": [
-		"node_modules"
-	]
+	"include": ["src/**/*.ts", "test/**/*.ts"]
 }

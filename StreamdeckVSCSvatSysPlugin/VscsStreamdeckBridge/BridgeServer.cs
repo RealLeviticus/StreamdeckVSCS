@@ -1,476 +1,167 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Net;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
-using System.Reflection;
-using System.Windows.Forms;
 using vatsys;
 
 namespace VscsStreamdeckBridge
 {
+    /// <summary>Local HTTP server the Stream Deck plugin talks to.</summary>
     internal static class BridgeServer
     {
-        private static HttpListener _listener;
-        private static Thread _listenThread;
         private const string Prefix = "http://127.0.0.1:18084/";
-        private static readonly Lazy<object> AudioInstance = new Lazy<object>(() =>
-        {
-            var type = typeof(Audio);
-            var field = type.GetField("Instance", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-            if (field != null) return field.GetValue(null);
-            var prop = type.GetProperty("Instance", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-            return prop?.GetValue(null, null);
-        });
+
+        // Every request must carry this header. A web page can't add a custom header to a cross-site
+        // request without the server opting in through CORS, which this server never does, so sites
+        // open in the user's browser can't read VSCS state or press buttons.
+        private const string ClientHeader = "X-VSCS-Bridge";
+
+        private static HttpListener _listener;
 
         internal static void Start()
         {
+            if (_listener != null) return;
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add(Prefix);
             try
             {
-                if (_listener != null) return;
-
-                _listener = new HttpListener();
-                _listener.Prefixes.Add(Prefix);
-                _listener.Start();
-
-                _listenThread = new Thread(ListenLoop) { IsBackground = true, Name = "VscsBridgeHttp" };
-                _listenThread.Start();
+                listener.Start();
             }
-            catch (Exception ex)
+            catch (HttpListenerException ex)
             {
-                Errors.Add(ex, Plugin.DisplayName);
+                listener.Close();
+                Errors.Add(new Exception($"Stream Deck keys won't work: could not listen on {Prefix} ({ex.Message}). Is another copy of vatSys running?", ex), Plugin.DisplayName);
+                return;
             }
+
+            _listener = listener;
+            new Thread(ListenLoop) { IsBackground = true, Name = "VscsBridgeHttp" }.Start();
         }
 
         private static void ListenLoop()
         {
-            while (_listener != null && _listener.IsListening)
+            while (_listener.IsListening)
             {
+                HttpListenerContext ctx;
                 try
                 {
-                    var ctx = _listener.GetContext();
-                    ThreadPool.QueueUserWorkItem(_ => Handle(ctx));
+                    ctx = _listener.GetContext();
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Listener stopped or broken; bail out silently.
+                    if (!_listener.IsListening) return;
+
+                    // One bad connection must not take the bridge down for the rest of the session.
+                    if (ex is HttpListenerException)
+                    {
+                        Thread.Sleep(100);
+                        continue;
+                    }
+
+                    Errors.Add(ex, Plugin.DisplayName);
                     return;
                 }
+
+                ThreadPool.QueueUserWorkItem(_ => Handle(ctx));
             }
         }
 
         private static void Handle(HttpListenerContext ctx)
         {
+            int status = 200;
+            object payload;
             try
             {
-                var path = ctx.Request.Url?.AbsolutePath?.TrimEnd('/') ?? "/";
-                ctx.Response.AddHeader("Access-Control-Allow-Origin", "*");
-                ctx.Response.AddHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-                ctx.Response.AddHeader("Access-Control-Allow-Headers", "Content-Type");
-
-                if (ctx.Request.HttpMethod == "OPTIONS")
-                {
-                    ctx.Response.StatusCode = 200;
-                    ctx.Response.Close();
-                    return;
-                }
-
-                if (path.Equals("/state", StringComparison.OrdinalIgnoreCase))
-                {
-                    WriteJson(ctx, BuildState());
-                    return;
-                }
-
-                if (path.StartsWith("/freq/", StringComparison.OrdinalIgnoreCase))
-                {
-                    HandleFrequency(ctx, path.Substring("/freq/".Length));
-                    return;
-                }
-
-                if (path.StartsWith("/line/", StringComparison.OrdinalIgnoreCase))
-                {
-                    HandleLine(ctx, path.Substring("/line/".Length));
-                    return;
-                }
-
-                if (path.StartsWith("/toggle/", StringComparison.OrdinalIgnoreCase))
-                {
-                    HandleToggle(ctx, path.Substring("/toggle/".Length));
-                    return;
-                }
-
-                if (path.StartsWith("/open/", StringComparison.OrdinalIgnoreCase))
-                {
-                    HandleOpen(ctx, path.Substring("/open/".Length));
-                    return;
-                }
-
-                ctx.Response.StatusCode = 404;
-                ctx.Response.Close();
+                payload = Route(ctx.Request);
+            }
+            catch (BridgeException ex)
+            {
+                status = ex.Status;
+                payload = new { error = ex.Message };
             }
             catch (Exception ex)
             {
-                try
-                {
-                    ctx.Response.StatusCode = 500;
-                    WriteJson(ctx, new { error = ex.Message });
-                }
-                catch { }
+                status = 500;
+                payload = new { error = ex.Message };
             }
-        }
 
-        private static ApiState BuildState()
-        {
-            var state = new ApiState();
             try
             {
-                var freqs = Audio.VSCSFrequencies ?? new List<VSCSFrequency>();
-                foreach (var f in freqs)
-                {
-                    state.frequencies.Add(new ApiFrequency
-                    {
-                        id = Helpers.ToSafeId(f.Name, f.Frequency),
-                        name = string.IsNullOrWhiteSpace(f.FriendlyName) ? f.Name : f.FriendlyName,
-                        frequency = f.Frequency,
-                        receive = f.Receive,
-                        transmit = f.Transmit,
-                        friendlyName = f.FriendlyName
-                    });
-                }
-
-                var lines = Audio.VSCSLines ?? new List<VSCSLine>();
-                foreach (var l in lines)
-                {
-                    var color = GetLineColor(l);
-                    var typeName = l.Type.ToString();
-                    state.lines.Add(new ApiLine
-                    {
-                        // Preserve uniqueness per type so hot/cold both show up.
-                        id = Helpers.ToSafeId($"{l.Name}_{typeName}"),
-                        name = l.Name,
-                        type = typeName,
-                        state = l.State.ToString(),
-                        external = l.External,
-                        color = color
-                    });
-                }
-
-                state.toggles = new ApiToggles
-                {
-                    group = Audio.GroupFrequencies,
-                    allSpeaker = Audio.VSCSAllToSpeaker,
-                    tonesSpeaker = Audio.VSCSTonesToSpeaker,
-                    mute = Audio.MuteInput,
-                    atisReceive = Audio.VSCSATISMonitor != null && Audio.VSCSATISMonitor.Receive
-                };
-
-                state.networkValid = Network.ValidATC;
-            }
-            catch (Exception ex)
-            {
-                state.error = ex.Message;
-            }
-
-            return state;
-        }
-
-        private static void HandleFrequency(HttpListenerContext ctx, string tail)
-        {
-            var parts = tail.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2)
-            {
-                ctx.Response.StatusCode = 400;
-                WriteJson(ctx, new { error = "Missing frequency id or action." });
-                return;
-            }
-
-            var id = parts[0];
-            var action = parts[1].ToLowerInvariant();
-
-            var freq = FindFrequency(id);
-            if (freq == null)
-            {
-                ctx.Response.StatusCode = 404;
-                WriteJson(ctx, new { error = "Frequency not found." });
-                return;
-            }
-
-            if (action == "mode")
-            {
-                // Body arrives as a JSON string literal (e.g. "rx"), so strip the quotes.
-                var body = ReadBody(ctx);
-                var mode = body?.Trim().Trim('"').ToLowerInvariant();
-                if (string.IsNullOrWhiteSpace(mode))
-                {
-                    ctx.Response.StatusCode = 400;
-                    WriteJson(ctx, new { error = "Missing mode (off|rx|tx)." });
-                    return;
-                }
-
-                if (mode == "tx" && !Network.ValidATC)
-                {
-                    ctx.Response.StatusCode = 403;
-                    WriteJson(ctx, new { error = "Cannot transmit when not a valid ATC." });
-                    return;
-                }
-
-                switch (mode)
-                {
-                    case "off":
-                        freq.Transmit = false;
-                        freq.Receive = false;
-                        break;
-                    case "rx":
-                        freq.Transmit = false;
-                        freq.Receive = true;
-                        break;
-                    case "tx":
-                        freq.Transmit = true;
-                        freq.Receive = true;
-                        break;
-                    default:
-                        ctx.Response.StatusCode = 400;
-                        WriteJson(ctx, new { error = "Unknown mode." });
-                        return;
-                }
-
-                WriteJson(ctx, new { ok = true });
-                return;
-            }
-
-            if (action == "remove")
-            {
-                InvokeAudio("RemoveVSCSFrequency", freq, false);
-                WriteJson(ctx, new { ok = true });
-                return;
-            }
-
-            ctx.Response.StatusCode = 400;
-            WriteJson(ctx, new { error = "Unknown frequency action." });
-        }
-
-        private static void HandleLine(HttpListenerContext ctx, string tail)
-        {
-            var parts = tail.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 1)
-            {
-                ctx.Response.StatusCode = 400;
-                WriteJson(ctx, new { error = "Missing line id." });
-                return;
-            }
-
-            var id = parts[0];
-            var line = FindLine(id);
-            if (line == null)
-            {
-                ctx.Response.StatusCode = 404;
-                WriteJson(ctx, new { error = "Line not found." });
-                return;
-            }
-
-            // Toggle: if open/outbound -> close; otherwise try to open/outbound regardless of ATC/mumble flags.
-            var state = line.State;
-            if (state == VSCSLineStates.Open || state == VSCSLineStates.Outbound)
-            {
-                InvokeAudio("CloseVSCSLine", line, true, true);
-            }
-            else if (state == VSCSLineStates.Inbound)
-            {
-                InvokeAudio("OpenVSCSLine", line, true);
-            }
-            else
-            {
-                // Closed/Unknown: attempt outbound/open.
-                InvokeAudio("OutboundVSCSLine", line);
-            }
-
-            WriteJson(ctx, new { ok = true });
-        }
-
-        private static void HandleToggle(HttpListenerContext ctx, string tail)
-        {
-            var key = tail.ToLowerInvariant();
-            switch (key)
-            {
-                case "group":
-                    if (Network.Me != null && Network.Me.IsRealATC)
-                    {
-                        Audio.GroupFrequencies = !Audio.GroupFrequencies;
-                    }
-                    break;
-                case "allspeaker":
-                    Audio.VSCSAllToSpeaker = !Audio.VSCSAllToSpeaker;
-                    break;
-                case "tonesspeaker":
-                    Audio.VSCSTonesToSpeaker = !Audio.VSCSTonesToSpeaker;
-                    break;
-                case "mute":
-                    Audio.MuteInput = !Audio.MuteInput;
-                    break;
-                case "atis":
-                    if (Audio.VSCSATISMonitor != null)
-                    {
-                        Audio.VSCSATISMonitor.Receive = !Audio.VSCSATISMonitor.Receive;
-                    }
-                    break;
-                default:
-                    ctx.Response.StatusCode = 400;
-                    WriteJson(ctx, new { error = "Unknown toggle." });
-                    return;
-            }
-
-            WriteJson(ctx, new { ok = true });
-        }
-
-        private static void HandleOpen(HttpListenerContext ctx, string tail)
-        {
-            var key = tail.ToLowerInvariant();
-            switch (key)
-            {
-                case "devices":
-                    OpenAudioSettingsWindow();
-                    break;
-                default:
-                    ctx.Response.StatusCode = 400;
-                    WriteJson(ctx, new { error = "Unknown window." });
-                    return;
-            }
-
-            WriteJson(ctx, new { ok = true });
-        }
-
-        // Mirrors the VSCS "DEVICES" button: show (or focus) MMI.AudioSettingsWindow.
-        // The window field and form type are internal, so this goes through reflection,
-        // and all form work is marshalled to the GUI thread via MMI.InvokeOnGUI.
-        private static void OpenAudioSettingsWindow()
-        {
-            MMI.InvokeOnGUI(() =>
-            {
-                try
-                {
-                    var mmi = typeof(MMI);
-                    var windowField = mmi.GetField("AudioSettingsWindow", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    var mainFormField = mmi.GetField("MainForm", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (windowField == null) return;
-
-                    var owner = mainFormField?.GetValue(null) as IWin32Window;
-                    var window = windowField.GetValue(null) as Form;
-                    if (window == null || window.IsDisposed)
-                    {
-                        window = (Form)Activator.CreateInstance(windowField.FieldType, true);
-                        windowField.SetValue(null, window);
-                        window.Show(owner);
-                        return;
-                    }
-
-                    if (window.Visible) window.BringToFront();
-                    else window.Show(owner);
-                    window.Focus();
-                }
-                catch (Exception ex)
-                {
-                    Errors.Add(ex, Plugin.DisplayName);
-                }
-            });
-        }
-
-        private static VSCSFrequency FindFrequency(string id)
-        {
-            try
-            {
-                var freqs = Audio.VSCSFrequencies ?? new List<VSCSFrequency>();
-                foreach (var f in freqs)
-                {
-                    if (Helpers.EqualsId(id, f.Name, f.Frequency)) return f;
-                    if (Helpers.EqualsId(id, f.FriendlyName ?? string.Empty, f.Frequency)) return f;
-                }
-            }
-            catch { }
-
-            return null;
-        }
-
-        private static VSCSLine FindLine(string id)
-        {
-            try
-            {
-                var lines = Audio.VSCSLines ?? new List<VSCSLine>();
-                return lines.FirstOrDefault(l =>
-                {
-                    var typeName = l.Type.ToString();
-                    return Helpers.EqualsId(id, l.Name)
-                           || Helpers.EqualsId(id, $"{l.Name}_{typeName}")
-                           || Helpers.EqualsId(id, $"{l.Name}-{typeName}");
-                });
+                WriteJson(ctx.Response, status, payload);
             }
             catch
             {
-                return null;
+                // The client went away before the reply was sent.
+                ctx.Response.Abort();
             }
         }
 
-        private static bool InvokeAudio(string methodName, params object[] args)
+        private static object Route(HttpListenerRequest request)
         {
-            try
+            if (string.IsNullOrEmpty(request.Headers[ClientHeader]))
             {
-                var instance = AudioInstance.Value;
-                if (instance == null) return false;
-                var method = instance.GetType().GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                if (method == null) return false;
-                method.Invoke(instance, args);
-                return true;
+                throw new BridgeException(403, $"Missing {ClientHeader} header. Update the Stream Deck plugin to match this version of the vatSys plugin.");
             }
-            catch
+
+            var parts = request.Url.AbsolutePath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            var root = parts.Length > 0 ? parts[0].ToLowerInvariant() : "";
+
+            if (root == "state" && parts.Length == 1)
             {
-                return false;
+                RequireMethod(request, "GET");
+                return Vscs.GetState();
             }
+
+            if (root == "line" && parts.Length == 3 && parts[2].Equals("toggle", StringComparison.OrdinalIgnoreCase))
+            {
+                RequireMethod(request, "POST");
+                Vscs.PressLine(Uri.UnescapeDataString(parts[1]));
+                return new { ok = true };
+            }
+
+            if (root == "toggle" && parts.Length == 2)
+            {
+                RequireMethod(request, "POST");
+                Vscs.Toggle(parts[1].ToLowerInvariant());
+                return new { ok = true };
+            }
+
+            if (root == "open" && parts.Length == 2 && parts[1].Equals("devices", StringComparison.OrdinalIgnoreCase))
+            {
+                RequireMethod(request, "POST");
+                Vscs.OpenAudioSettings();
+                return new { ok = true };
+            }
+
+            throw new BridgeException(404, "Unknown request.");
         }
 
-        private static string GetLineColor(VSCSLine line)
+        private static void RequireMethod(HttpListenerRequest request, string method)
         {
-            // Simple mapping to give the Stream Deck a hint for UI coloring.
-            switch (line.Type)
-            {
-                case VSCSLineTypes.Hotline:
-                    return "#b83c3c";
-                case VSCSLineTypes.Coldline:
-                    return "#4a8ad8";
-                case VSCSLineTypes.MonitorIn:
-                case VSCSLineTypes.MonitorOut:
-                    return "#4ca66a";
-                default:
-                    return "#777777";
-            }
+            if (request.HttpMethod != method) throw new BridgeException(405, $"Use {method} for this request.");
         }
 
-        private static string ReadBody(HttpListenerContext ctx)
+        private static void WriteJson(HttpListenerResponse response, int status, object payload)
         {
-            try
-            {
-                using (var reader = new System.IO.StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding))
-                {
-                    return reader.ReadToEnd();
-                }
-            }
-            catch
-            {
-                return null;
-            }
+            // JavaScriptSerializer isn't thread-safe and requests are handled concurrently.
+            var bytes = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(payload));
+            response.StatusCode = status;
+            response.ContentType = "application/json; charset=utf-8";
+            response.ContentLength64 = bytes.Length;
+            response.Close(bytes, false);
         }
+    }
 
-        private static void WriteJson(HttpListenerContext ctx, object payload)
+    /// <summary>A request the bridge refuses, with the HTTP status to answer with.</summary>
+    internal sealed class BridgeException : Exception
+    {
+        public int Status { get; }
+
+        public BridgeException(int status, string message) : base(message)
         {
-            // JavaScriptSerializer instance members are not thread-safe; requests are handled concurrently.
-            var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(payload);
-            var bytes = Encoding.UTF8.GetBytes(json);
-            ctx.Response.ContentType = "application/json";
-            ctx.Response.ContentEncoding = Encoding.UTF8;
-            ctx.Response.ContentLength64 = bytes.Length;
-            ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
-            ctx.Response.OutputStream.Flush();
-            ctx.Response.Close();
+            Status = status;
         }
     }
 }

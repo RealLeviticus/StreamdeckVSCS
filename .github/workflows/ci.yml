@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The vatSys bridge isn't built here: it compiles against vatSys.exe, which can't be redistributed.
+  # build-release.ps1 builds it on a machine with vatSys installed.
+  stream-deck-plugin:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: StreamdeckVSCSPlugin/streamdeck-vscs
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: StreamdeckVSCSPlugin/streamdeck-vscs/package-lock.json
+      - run: npm ci
+      - run: npm run package
